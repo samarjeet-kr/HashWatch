@@ -223,3 +223,50 @@ function filterAlerts(type, btnElement) {
         }
     });
 }
+
+// Live SOC dashboard synchronization: auto-refreshes when backend files/alerts change
+// (e.g., via 30s Quartz scan or external actions) without flickering when idle.
+(function initLiveStateSync() {
+    let lastSig = null;
+
+    async function computeStateSig() {
+        const [fRes, aRes] = await Promise.all([
+            fetch('/api/files', { cache: 'no-store' }),
+            fetch('/api/alerts', { cache: 'no-store' })
+        ]);
+        if (!fRes.ok || !aRes.ok) return null;
+        const filesPayload = await fRes.json();
+        const alertsList = await aRes.json();
+        const files = Array.isArray(filesPayload.data) ? filesPayload.data : [];
+        const alerts = Array.isArray(alertsList) ? alertsList : [];
+        const fSig = files.map(f => `${f.id}:${f.status}:${f.active}:${f.fileSize}`).join('|');
+        const aSig = alerts.map(a => `${a.id}:${a.resolved}:${a.eventType}`).join('|');
+        return `${fSig}##${aSig}`;
+    }
+
+    window.addEventListener('DOMContentLoaded', async () => {
+        try {
+            lastSig = await computeStateSig();
+        } catch (e) {
+            console.debug('Initial live sync check deferred:', e);
+        }
+
+        setInterval(async () => {
+            try {
+                const input = document.getElementById('filePathInput');
+                if (input && (document.activeElement === input || input.value.trim().length > 0)) {
+                    return;
+                }
+                const nextSig = await computeStateSig();
+                if (nextSig !== null && lastSig !== null && nextSig !== lastSig) {
+                    lastSig = nextSig;
+                    location.reload();
+                } else if (lastSig === null && nextSig !== null) {
+                    lastSig = nextSig;
+                }
+            } catch (e) {
+                console.debug('Live sync tick skipped:', e);
+            }
+        }, 2000);
+    });
+})();
